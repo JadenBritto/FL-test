@@ -11,6 +11,8 @@ import {
   FiCheckCircle,
   FiTrendingUp,
   FiZap,
+  FiWifi,
+  FiWifiOff,
 } from 'react-icons/fi';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
@@ -18,9 +20,19 @@ import Sidebar from '../components/Sidebar';
 import MetricCard from '../components/MetricCard';
 import FileUpload from '../components/FileUpload';
 import LoadingSpinner from '../components/LoadingSpinner';
-import { clientData } from '../data/dummyData';
+import { clientData as dummyClientData } from '../data/dummyData';
+import {
+  checkBackend,
+  isBackendOnline,
+  fetchClientMetrics,
+  fetchClientAccuracyCurve,
+  fetchClientTrainingHistory,
+  startClientTraining,
+  uploadDataset,
+  connectWebSocket,
+} from '../services/api';
 
-/* ── Training simulation config ── */
+/* ── Training simulation config (fallback) ── */
 const TOTAL_EPOCHS = 10;
 const EPOCH_DURATION = 600; // ms per epoch
 
@@ -30,68 +42,140 @@ export default function ClientDashboard() {
   const { isDark } = useTheme();
   const { user } = useAuth();
 
-  const data = clientData[clientId] || clientData[1];
+  const dummyData = dummyClientData[clientId] || dummyClientData[1];
 
+  const [backendLive, setBackendLive] = useState(false);
+  const [data, setData] = useState(dummyData);
   const [file, setFile] = useState(null);
   const [isTraining, setIsTraining] = useState(false);
   const [trainProgress, setTrainProgress] = useState(0); // 0..TOTAL_EPOCHS
   const [trainResult, setTrainResult] = useState(null);
-  const [history, setHistory] = useState(data.trainingHistory);
-  const [liveAccuracy, setLiveAccuracy] = useState(data.accuracyCurve);
+  const [history, setHistory] = useState(dummyData.trainingHistory);
+  const [liveAccuracy, setLiveAccuracy] = useState(dummyData.accuracyCurve);
 
   const trainTimerRef = useRef(null);
 
-  /* ── Start Training Simulation ── */
-  const startTraining = useCallback(() => {
+  /* ── Load from backend ── */
+  const loadData = useCallback(async () => {
+    const health = await checkBackend();
+    const live = !!health;
+    setBackendLive(live);
+    if (!live) return;
+    try {
+      const [metrics, curve, hist] = await Promise.all([
+        fetchClientMetrics(clientId),
+        fetchClientAccuracyCurve(clientId),
+        fetchClientTrainingHistory(clientId),
+      ]);
+      if (metrics) {
+        setData({
+          ...dummyData,
+          name: metrics.name,
+          city: metrics.city,
+          color: metrics.color,
+          icon: metrics.icon,
+          dataSize: metrics.data_size,
+          localRounds: metrics.local_rounds,
+          accuracy: metrics.accuracy,
+          loss: metrics.loss,
+          status: metrics.status,
+          lastActive: metrics.last_active,
+          sentimentBreakdown: metrics.sentiment_breakdown,
+        });
+      }
+      if (curve?.accuracy?.length) setLiveAccuracy(curve.accuracy);
+      if (hist?.length) setHistory(hist.map((r) => ({
+        id: r.id, date: r.date, epochs: r.epochs, accuracy: r.accuracy,
+        loss: r.loss, duration: r.duration, status: r.status,
+      })));
+    } catch (e) {
+      console.warn('Client data fetch error:', e);
+    }
+  }, [clientId, dummyData]);
+
+  useEffect(() => { loadData(); }, [loadData]);
+
+  // WebSocket
+  useEffect(() => {
+    if (!backendLive) return;
+    const cleanup = connectWebSocket((msg) => {
+      if (msg.type === 'aggregation') loadData();
+    });
+    return cleanup;
+  }, [backendLive, loadData]);
+
+  /* ── Start Training ── */
+  const startTraining = useCallback(async () => {
     if (!file || isTraining) return;
     setIsTraining(true);
     setTrainProgress(0);
     setTrainResult(null);
 
-    let epoch = 0;
-    trainTimerRef.current = setInterval(() => {
-      epoch++;
-      setTrainProgress(epoch);
-
-      if (epoch >= TOTAL_EPOCHS) {
-        clearInterval(trainTimerRef.current);
-        const newAcc = parseFloat((data.accuracy + (Math.random() * 0.8 + 0.1)).toFixed(1));
-        const newLoss = parseFloat((data.loss - Math.random() * 0.03).toFixed(3));
-        const result = {
-          accuracy: Math.min(99.0, newAcc),
-          loss: Math.max(0.05, newLoss),
-          duration: `${(TOTAL_EPOCHS * EPOCH_DURATION / 1000).toFixed(0)}s`,
-        };
-        setTrainResult(result);
-        setIsTraining(false);
-
-        // Update live accuracy curve
-        setLiveAccuracy((prev) => [...prev, result.accuracy]);
-
-        // Add to history
+    if (backendLive) {
+      // Real training via backend
+      try {
+        // Upload file first
+        try { await uploadDataset(clientId, file); } catch {}
+        const result = await startClientTraining(clientId, { epochs: TOTAL_EPOCHS });
+        const newAcc = result.accuracy || 0;
+        const newLoss = result.loss || 0;
+        setTrainResult({ accuracy: newAcc, loss: newLoss, duration: `${result.elapsed || 0}s` });
+        setTrainProgress(TOTAL_EPOCHS);
+        if (newAcc > 0) setLiveAccuracy((prev) => [...prev, newAcc]);
         setHistory((prev) => [
           {
             id: prev.length + 1,
             date: new Date().toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' }),
             epochs: TOTAL_EPOCHS,
-            accuracy: result.accuracy,
-            loss: result.loss,
-            duration: result.duration,
+            accuracy: newAcc,
+            loss: newLoss,
+            duration: `${result.elapsed || 0}s`,
             status: 'completed',
           },
           ...prev,
         ]);
-
-        // Confetti!
-        confetti({
-          particleCount: 150,
-          spread: 80,
-          origin: { y: 0.65 },
-          colors: ['#8b5cf6', '#ec4899', '#3b82f6', '#10b981'],
-        });
+        confetti({ particleCount: 150, spread: 80, origin: { y: 0.65 }, colors: ['#8b5cf6', '#ec4899', '#3b82f6', '#10b981'] });
+        await loadData();
+      } catch (e) {
+        console.error('Training error:', e);
+        setTrainResult({ accuracy: 0, loss: 999, duration: '0s', error: e.message });
       }
-    }, EPOCH_DURATION);
-  }, [file, isTraining, data.accuracy, data.loss]);
+      setIsTraining(false);
+    } else {
+      // Fallback: local simulation
+      let epoch = 0;
+      trainTimerRef.current = setInterval(() => {
+        epoch++;
+        setTrainProgress(epoch);
+        if (epoch >= TOTAL_EPOCHS) {
+          clearInterval(trainTimerRef.current);
+          const newAcc = parseFloat((data.accuracy + (Math.random() * 0.8 + 0.1)).toFixed(1));
+          const newLoss = parseFloat((data.loss - Math.random() * 0.03).toFixed(3));
+          const result = {
+            accuracy: Math.min(99.0, newAcc),
+            loss: Math.max(0.05, newLoss),
+            duration: `${(TOTAL_EPOCHS * EPOCH_DURATION / 1000).toFixed(0)}s`,
+          };
+          setTrainResult(result);
+          setIsTraining(false);
+          setLiveAccuracy((prev) => [...prev, result.accuracy]);
+          setHistory((prev) => [
+            {
+              id: prev.length + 1,
+              date: new Date().toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' }),
+              epochs: TOTAL_EPOCHS,
+              accuracy: result.accuracy,
+              loss: result.loss,
+              duration: result.duration,
+              status: 'completed',
+            },
+            ...prev,
+          ]);
+          confetti({ particleCount: 150, spread: 80, origin: { y: 0.65 }, colors: ['#8b5cf6', '#ec4899', '#3b82f6', '#10b981'] });
+        }
+      }, EPOCH_DURATION);
+    }
+  }, [file, isTraining, data.accuracy, data.loss, backendLive, clientId, loadData]);
 
   useEffect(() => {
     return () => {
@@ -202,18 +286,26 @@ export default function ClientDashboard() {
               </div>
             </div>
           </div>
-          <span
-            className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium ${
-              data.status === 'active'
-                ? 'bg-emerald-500/10 text-emerald-500'
-                : data.status === 'training'
-                ? 'bg-blue-500/10 text-blue-500'
-                : 'bg-amber-500/10 text-amber-500'
-            }`}
-          >
-            <span className="h-2 w-2 rounded-full bg-current animate-pulse" />
-            {data.status.charAt(0).toUpperCase() + data.status.slice(1)}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium ${
+              backendLive ? 'bg-blue-500/10 text-blue-500' : 'bg-slate-500/10 text-slate-400'
+            }`}>
+              {backendLive ? <FiWifi className="text-xs" /> : <FiWifiOff className="text-xs" />}
+              {backendLive ? 'Live API' : 'Demo'}
+            </span>
+            <span
+              className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium ${
+                data.status === 'active'
+                  ? 'bg-emerald-500/10 text-emerald-500'
+                  : data.status === 'training'
+                  ? 'bg-blue-500/10 text-blue-500'
+                  : 'bg-amber-500/10 text-amber-500'
+              }`}
+            >
+              <span className="h-2 w-2 rounded-full bg-current animate-pulse" />
+              {data.status.charAt(0).toUpperCase() + data.status.slice(1)}
+            </span>
+          </div>
         </div>
 
         {/* Metrics */}

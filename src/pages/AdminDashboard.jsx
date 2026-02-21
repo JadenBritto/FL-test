@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Line, Bar, Doughnut } from 'react-chartjs-2';
 import {
@@ -10,35 +10,127 @@ import {
   FiClock,
   FiCheckCircle,
   FiAlertCircle,
+  FiRefreshCw,
+  FiWifi,
+  FiWifiOff,
 } from 'react-icons/fi';
 import { useTheme } from '../context/ThemeContext';
 import Sidebar from '../components/Sidebar';
 import MetricCard from '../components/MetricCard';
 import {
-  globalMetrics,
-  globalAccuracyData,
-  globalLossData,
-  roundLabels,
-  clientComparisonData,
-  allTrainingHistory,
-  sentimentDistribution,
-  recentActivity,
-  CLIENT_ORGS,
-  clientData,
+  globalMetrics as dummyGlobalMetrics,
+  globalAccuracyData as dummyAccData,
+  globalLossData as dummyLossData,
+  roundLabels as dummyRoundLabels,
+  clientComparisonData as dummyComparison,
+  allTrainingHistory as dummyHistory,
+  sentimentDistribution as dummySentiment,
+  recentActivity as dummyActivity,
+  CLIENT_ORGS as dummyOrgs,
+  clientData as dummyClientData,
 } from '../data/dummyData';
+import {
+  checkBackend,
+  isBackendOnline,
+  fetchGlobalMetrics,
+  fetchAccuracyCurve,
+  fetchClientComparison,
+  fetchAllClients,
+  fetchTrainingHistory,
+  fetchDetectionSummary,
+  fetchActivityFeed,
+  fetchPrivacyReport,
+  runSimulation,
+  connectWebSocket,
+} from '../services/api';
 
 export default function AdminDashboard() {
   const { isDark } = useTheme();
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [liveRound, setLiveRound] = useState(globalAccuracyData.length);
+  const [backendLive, setBackendLive] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [simulating, setSimulating] = useState(false);
 
-  // Simulate live data updates
+  // Data state — initialised from dummy, replaced from API
+  const [metrics, setMetrics] = useState(dummyGlobalMetrics);
+  const [accLabels, setAccLabels] = useState(dummyRoundLabels);
+  const [accData, setAccData] = useState(dummyAccData);
+  const [lossData, setLossData] = useState(dummyLossData);
+  const [comparison, setComparison] = useState(dummyComparison);
+  const [clients, setClients] = useState(dummyOrgs.map((o) => ({ ...dummyClientData[o.id], ...o })));
+  const [history, setHistory] = useState(dummyHistory);
+  const [activity, setActivity] = useState(dummyActivity);
+  const [detection, setDetection] = useState(null);
+  const [privacy, setPrivacy] = useState(null);
+  const [liveRound, setLiveRound] = useState(dummyAccData.length);
+
+  /* ── Fetch data from backend ── */
+  const loadData = useCallback(async () => {
+    const health = await checkBackend();
+    const live = !!health;
+    setBackendLive(live);
+    if (!live) { setLoading(false); return; }
+    try {
+      const [m, curve, comp, cls, hist, det, act, priv] = await Promise.all([
+        fetchGlobalMetrics(),
+        fetchAccuracyCurve(),
+        fetchClientComparison(),
+        fetchAllClients(),
+        fetchTrainingHistory(),
+        fetchDetectionSummary(),
+        fetchActivityFeed(),
+        fetchPrivacyReport(),
+      ]);
+      setMetrics({
+        totalClients: m.total_clients,
+        activeClients: m.active_clients,
+        globalAccuracy: m.global_accuracy,
+        totalRounds: m.total_rounds,
+        totalDataPoints: m.total_data_points,
+        avgTrainingTime: m.avg_training_time,
+        modelVersion: m.model_version,
+        lastUpdated: m.last_updated,
+      });
+      if (curve.labels.length) {
+        setAccLabels(curve.labels);
+        setAccData(curve.accuracy);
+        setLossData(curve.loss);
+        setLiveRound(curve.labels.length);
+      }
+      if (comp.labels.length) setComparison(comp);
+      if (cls.length) setClients(cls);
+      if (hist.length) setHistory(hist.map((r) => ({
+        id: r.id, date: r.date, epochs: r.epochs, accuracy: r.accuracy,
+        loss: r.loss, duration: r.duration, status: r.status,
+        clientName: r.client_name, clientColor: r.client_color,
+      })));
+      setDetection(det);
+      if (act.length) setActivity(act);
+      setPrivacy(priv);
+    } catch (e) {
+      console.warn('Admin data fetch error:', e);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => { loadData(); }, [loadData]);
+
+  // WebSocket for live updates
+  useEffect(() => {
+    if (!backendLive) return;
+    const cleanup = connectWebSocket((msg) => {
+      if (msg.type === 'aggregation') loadData();
+    });
+    return cleanup;
+  }, [backendLive, loadData]);
+
+  // Auto-refresh every 10s
   useEffect(() => {
     const timer = setInterval(() => {
-      setLiveRound((prev) => prev); // trigger re-render for clock
-    }, 5000);
+      if (backendLive) loadData();
+    }, 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [backendLive, loadData]);
 
   const gridColor = isDark ? 'rgba(148,163,184,0.08)' : 'rgba(148,163,184,0.15)';
   const textColor = isDark ? '#94a3b8' : '#64748b';
@@ -46,11 +138,11 @@ export default function AdminDashboard() {
   // ── Accuracy curve chart config ──
   const accuracyChartData = useMemo(
     () => ({
-      labels: roundLabels.slice(0, liveRound),
+      labels: accLabels.slice(0, liveRound),
       datasets: [
         {
           label: 'Global Accuracy (%)',
-          data: globalAccuracyData.slice(0, liveRound),
+          data: accData.slice(0, liveRound),
           borderColor: '#8b5cf6',
           backgroundColor: 'rgba(139, 92, 246, 0.08)',
           fill: true,
@@ -62,7 +154,7 @@ export default function AdminDashboard() {
         },
         {
           label: 'Loss',
-          data: globalLossData.slice(0, liveRound).map((v) => v * 40), // scaled for visual
+          data: lossData.slice(0, liveRound).map((v) => v * 40), // scaled for visual
           borderColor: '#ec4899',
           backgroundColor: 'rgba(236, 72, 153, 0.05)',
           fill: true,
@@ -113,13 +205,13 @@ export default function AdminDashboard() {
   // ── Client comparison bar chart ──
   const comparisonChartData = useMemo(
     () => ({
-      labels: clientComparisonData.labels,
+      labels: comparison.labels,
       datasets: [
         {
           label: 'Accuracy (%)',
-          data: clientComparisonData.accuracy,
-          backgroundColor: clientComparisonData.colors.map((c) => c + 'cc'),
-          borderColor: clientComparisonData.colors,
+          data: comparison.accuracy,
+          backgroundColor: comparison.colors.map((c) => c + 'cc'),
+          borderColor: comparison.colors,
           borderWidth: 2,
           borderRadius: 8,
           barPercentage: 0.6,
@@ -153,12 +245,32 @@ export default function AdminDashboard() {
     },
   };
 
+  // Compute aggregated sentiment from client data
+  const aggregatedSentiment = useMemo(() => {
+    if (clients.length && clients[0].sentiment_breakdown) {
+      const sums = { positive: 0, neutral: 0, negative: 0 };
+      clients.forEach((c) => {
+        const b = c.sentiment_breakdown;
+        sums.positive += b.positive || 0;
+        sums.neutral += b.neutral || 0;
+        sums.negative += b.negative || 0;
+      });
+      const total = sums.positive + sums.neutral + sums.negative || 1;
+      return {
+        positive: Math.round((sums.positive / total) * 100 * 10) / 10,
+        neutral: Math.round((sums.neutral / total) * 100 * 10) / 10,
+        negative: Math.round((sums.negative / total) * 100 * 10) / 10,
+      };
+    }
+    return dummySentiment;
+  }, [clients]);
+
   // ── Sentiment doughnut ──
   const sentimentChartData = {
     labels: ['Positive', 'Neutral', 'Negative'],
     datasets: [
       {
-        data: [sentimentDistribution.positive, sentimentDistribution.neutral, sentimentDistribution.negative],
+        data: [aggregatedSentiment.positive, aggregatedSentiment.neutral, aggregatedSentiment.negative],
         backgroundColor: ['#10b981', '#f59e0b', '#ef4444'],
         borderWidth: 0,
         cutout: '70%',
@@ -194,10 +306,32 @@ export default function AdminDashboard() {
               Analytics Dashboard
             </h1>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Global federation overview &middot; Last updated {new Date(globalMetrics.lastUpdated).toLocaleTimeString()}
+              Global federation overview &middot; Last updated {metrics.lastUpdated ? new Date(metrics.lastUpdated).toLocaleTimeString() : 'N/A'}
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {/* Backend indicator */}
+            <span className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium ${
+              backendLive ? 'bg-blue-500/10 text-blue-500' : 'bg-slate-500/10 text-slate-400'
+            }`}>
+              {backendLive ? <FiWifi className="text-xs" /> : <FiWifiOff className="text-xs" />}
+              {backendLive ? 'Live API' : 'Demo Mode'}
+            </span>
+            {/* Simulate button */}
+            {backendLive && (
+              <button
+                onClick={async () => {
+                  setSimulating(true);
+                  try { await runSimulation(2, 5); await loadData(); } catch {}
+                  setSimulating(false);
+                }}
+                disabled={simulating}
+                className="flex items-center gap-1.5 rounded-full bg-accent-500/10 px-3 py-1.5 text-xs font-medium text-accent-500 transition hover:bg-accent-500/20 disabled:opacity-50"
+              >
+                <FiRefreshCw className={simulating ? 'animate-spin' : ''} />
+                {simulating ? 'Running...' : 'Run Simulation'}
+              </button>
+            )}
             <span className="flex items-center gap-2 rounded-full bg-emerald-500/10 px-4 py-1.5 text-xs font-medium text-emerald-500">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
               Federation Active
@@ -209,7 +343,7 @@ export default function AdminDashboard() {
         <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCard
             title="Total Clients"
-            value={globalMetrics.totalClients}
+            value={metrics.totalClients}
             decimals={0}
             icon="🏥"
             trend={25}
@@ -219,7 +353,7 @@ export default function AdminDashboard() {
           />
           <MetricCard
             title="Global Accuracy"
-            value={globalMetrics.globalAccuracy}
+            value={metrics.globalAccuracy}
             suffix="%"
             decimals={1}
             icon="🎯"
@@ -230,7 +364,7 @@ export default function AdminDashboard() {
           />
           <MetricCard
             title="Training Rounds"
-            value={globalMetrics.totalRounds}
+            value={metrics.totalRounds}
             decimals={0}
             icon="🔄"
             trend={12}
@@ -240,7 +374,7 @@ export default function AdminDashboard() {
           />
           <MetricCard
             title="Data Points"
-            value={globalMetrics.totalDataPoints}
+            value={metrics.totalDataPoints}
             decimals={0}
             icon="📊"
             trend={8.5}
@@ -319,9 +453,9 @@ export default function AdminDashboard() {
               Recent Activity
             </h3>
             <div className="max-h-64 space-y-3 overflow-y-auto pr-2">
-              {recentActivity.map((a) => (
+              {activity.map((a, idx) => (
                 <div
-                  key={a.id}
+                  key={a.id || idx}
                   className="flex items-start gap-3 rounded-xl p-3 transition hover:bg-slate-100/50 dark:hover:bg-slate-800/50"
                 >
                   <span className="mt-0.5 text-lg">{a.icon}</span>
@@ -362,41 +496,50 @@ export default function AdminDashboard() {
                 </tr>
               </thead>
               <tbody>
-                {CLIENT_ORGS.map((org) => {
-                  const d = clientData[org.id];
+                {clients.map((org) => {
+                  const d = org;
+                  const name = d.name || 'Unknown';
+                  const city = d.city || '';
+                  const color = d.color || '#6b7280';
+                  const icon = d.icon || '🏥';
+                  const dataSize = d.data_size || d.dataSize || 0;
+                  const localRounds = d.local_rounds || d.localRounds || 0;
+                  const accuracy = d.accuracy || 0;
+                  const status = d.status || 'idle';
+                  const lastActive = d.last_active || d.lastActive || '';
                   return (
                     <tr
-                      key={org.id}
+                      key={d.id}
                       className="border-b border-slate-100 dark:border-slate-800 transition hover:bg-slate-50 dark:hover:bg-slate-800/50"
                     >
                       <td className="py-3 pr-4">
                         <div className="flex items-center gap-3">
                           <span
                             className="flex h-8 w-8 items-center justify-center rounded-lg text-sm"
-                            style={{ backgroundColor: org.color + '20', color: org.color }}
+                            style={{ backgroundColor: color + '20', color: color }}
                           >
-                            {org.icon}
+                            {icon}
                           </span>
-                          <span className="font-medium text-slate-800 dark:text-white">{org.name}</span>
+                          <span className="font-medium text-slate-800 dark:text-white">{name}</span>
                         </div>
                       </td>
-                      <td className="py-3 pr-4 text-slate-500 dark:text-slate-400">{org.city}</td>
+                      <td className="py-3 pr-4 text-slate-500 dark:text-slate-400">{city}</td>
                       <td className="py-3 pr-4 font-mono text-slate-700 dark:text-slate-300">
-                        {d.dataSize.toLocaleString()}
+                        {dataSize.toLocaleString()}
                       </td>
-                      <td className="py-3 pr-4 font-mono text-slate-700 dark:text-slate-300">{d.localRounds}</td>
+                      <td className="py-3 pr-4 font-mono text-slate-700 dark:text-slate-300">{localRounds}</td>
                       <td className="py-3 pr-4">
-                        <span className="font-mono font-semibold text-accent-500">{d.accuracy}%</span>
+                        <span className="font-mono font-semibold text-accent-500">{accuracy}%</span>
                       </td>
                       <td className="py-3 pr-4">
                         <span
-                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${statusColor[d.status]}`}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${statusColor[status] || 'text-slate-500 bg-slate-500/10'}`}
                         >
                           <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                          {d.status.charAt(0).toUpperCase() + d.status.slice(1)}
+                          {status.charAt(0).toUpperCase() + status.slice(1)}
                         </span>
                       </td>
-                      <td className="py-3 text-xs text-slate-400">{d.lastActive}</td>
+                      <td className="py-3 text-xs text-slate-400">{lastActive}</td>
                     </tr>
                   );
                 })}
@@ -430,75 +573,78 @@ export default function AdminDashboard() {
 
           {/* Flagged Clients */}
           <div className="mb-4 space-y-3">
-            {/* Flagged — suspicious */}
-            <div className="flex items-center gap-4 rounded-xl border border-red-500/20 bg-red-500/5 p-4 transition hover:bg-red-500/10">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-500/15 text-sm" style={{ color: '#ef4444' }}>
-                ⚠️
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-800 dark:text-white">Midwest Medical Center</span>
-                  <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-red-500">Flagged</span>
+            {(detection?.alerts || [
+              { client_name: 'Midwest Medical Center', severity: 'high', sigma_score: 3.82, description: 'Gradient divergence score 3.82σ above mean — possible data poisoning detected at round 39' },
+              { client_name: 'Seattle Analytics Lab', severity: 'moderate', sigma_score: 2.14, description: 'Unusual weight update pattern — 2.14σ deviation at round 42. Under observation.' },
+            ]).map((alert, idx) => (
+              <div key={idx} className={`flex items-center gap-4 rounded-xl border p-4 transition ${
+                alert.severity === 'high'
+                  ? 'border-red-500/20 bg-red-500/5 hover:bg-red-500/10'
+                  : 'border-amber-500/20 bg-amber-500/5 hover:bg-amber-500/10'
+              }`}>
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg text-sm" style={{ 
+                  backgroundColor: alert.severity === 'high' ? '#ef444425' : '#f59e0b25',
+                  color: alert.severity === 'high' ? '#ef4444' : '#f59e0b'
+                }}>
+                  {alert.severity === 'high' ? '⚠️' : '⚡'}
                 </div>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Gradient divergence score <span className="font-mono font-semibold text-red-400">3.82σ</span> above mean — possible data poisoning detected at round 39
-                </p>
-              </div>
-              <div className="text-right">
-                <p className="text-xs font-semibold text-red-400">High Risk</p>
-                <p className="text-[10px] text-slate-400">1 hour ago</p>
-              </div>
-            </div>
-
-            {/* Flagged — moderate warning */}
-            <div className="flex items-center gap-4 rounded-xl border border-amber-500/20 bg-amber-500/5 p-4 transition hover:bg-amber-500/10">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/15 text-sm" style={{ color: '#f59e0b' }}>
-                ⚡
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-800 dark:text-white">Seattle Analytics Lab</span>
-                  <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-500">Warning</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-slate-800 dark:text-white">{alert.client_name}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                      alert.severity === 'high' ? 'bg-red-500/10 text-red-500' : 'bg-amber-500/10 text-amber-500'
+                    }`}>
+                      {alert.severity === 'high' ? 'Flagged' : 'Warning'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    {alert.description} {alert.sigma_score && <span className="font-mono font-semibold">{alert.sigma_score}σ</span>}
+                  </p>
                 </div>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Unusual weight update pattern — <span className="font-mono font-semibold text-amber-400">2.14σ</span> deviation at round 42. Under observation.
-                </p>
+                <div className="text-right">
+                  <p className={`text-xs font-semibold ${alert.severity === 'high' ? 'text-red-400' : 'text-amber-400'}`}>
+                    {alert.severity === 'high' ? 'High Risk' : 'Moderate'}
+                  </p>
+                  <p className="text-[10px] text-slate-400">{alert.timestamp || 'recently'}</p>
+                </div>
               </div>
-              <div className="text-right">
-                <p className="text-xs font-semibold text-amber-400">Moderate</p>
-                <p className="text-[10px] text-slate-400">35 min ago</p>
+            ))}
+            {detection && detection.alerts.length === 0 && (
+              <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4 text-center">
+                <FiCheckCircle className="mx-auto mb-1 text-2xl text-emerald-500" />
+                <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">All clients operating normally</p>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Clean clients summary */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[
-              { name: "St. Mary's Hospital", score: 0.12, status: 'clean', color: '#3b82f6' },
-              { name: 'Pacific Health', score: 0.08, status: 'clean', color: '#10b981' },
-              { name: 'Boston Research', score: 0.21, status: 'clean', color: '#8b5cf6' },
-              { name: 'Global Model', score: 0.05, status: 'nominal', color: '#06b6d4' },
-            ].map((c) => (
-              <div key={c.name} className="rounded-lg bg-slate-100 p-3 text-center dark:bg-slate-800/50">
+            {(detection?.clean_clients || [
+              { client_name: "St. Mary's Hospital", sigma_deviation: 0.12, risk_level: 'Safe' },
+              { client_name: 'Pacific Health', sigma_deviation: 0.08, risk_level: 'Safe' },
+              { client_name: 'Boston Research', sigma_deviation: 0.21, risk_level: 'Safe' },
+              { client_name: 'Global Model', sigma_deviation: 0.05, risk_level: 'Safe' },
+            ]).map((c) => (
+              <div key={c.client_name} className="rounded-lg bg-slate-100 p-3 text-center dark:bg-slate-800/50">
                 <div className="flex items-center justify-center gap-1.5">
                   <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-500">{c.status}</span>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-500">{c.risk_level || 'clean'}</span>
                 </div>
-                <p className="mt-1 truncate text-xs font-medium text-slate-700 dark:text-slate-300">{c.name}</p>
-                <p className="font-mono text-sm font-bold text-slate-800 dark:text-white">{c.score}σ</p>
+                <p className="mt-1 truncate text-xs font-medium text-slate-700 dark:text-slate-300">{c.client_name}</p>
+                <p className="font-mono text-sm font-bold text-slate-800 dark:text-white">{c.sigma_deviation || 0}σ</p>
               </div>
             ))}
           </div>
 
           {/* Stats bar */}
           <div className="mt-4 flex flex-wrap items-center gap-4 rounded-lg bg-slate-100 px-4 py-3 text-xs dark:bg-slate-800/50">
-            <span className="text-slate-500 dark:text-slate-400">Detection Method: <span className="font-medium text-slate-700 dark:text-slate-200">Multi-Krum + Cosine Similarity</span></span>
+            <span className="text-slate-500 dark:text-slate-400">Detection Method: <span className="font-medium text-slate-700 dark:text-slate-200">{detection?.method || 'Multi-Krum + Cosine Similarity'}</span></span>
             <span className="text-slate-300 dark:text-slate-600">|</span>
-            <span className="text-slate-500 dark:text-slate-400">Threshold: <span className="font-mono font-medium text-slate-700 dark:text-slate-200">2.0σ</span></span>
+            <span className="text-slate-500 dark:text-slate-400">Threshold: <span className="font-mono font-medium text-slate-700 dark:text-slate-200">{detection?.threshold || 2.0}σ</span></span>
             <span className="text-slate-300 dark:text-slate-600">|</span>
-            <span className="text-slate-500 dark:text-slate-400">Last Scan: <span className="font-medium text-slate-700 dark:text-slate-200">2 min ago</span></span>
+            <span className="text-slate-500 dark:text-slate-400">Last Scan: <span className="font-medium text-slate-700 dark:text-slate-200">{detection?.last_scan || '2 min ago'}</span></span>
             <span className="text-slate-300 dark:text-slate-600">|</span>
-            <span className="text-slate-500 dark:text-slate-400">Flagged: <span className="font-mono font-semibold text-red-400">2</span> / 5 clients</span>
+            <span className="text-slate-500 dark:text-slate-400">Flagged: <span className="font-mono font-semibold text-red-400">{detection?.flagged_count ?? 2}</span> / {detection?.total_clients ?? 5} clients</span>
           </div>
         </motion.div>
 
@@ -526,18 +672,18 @@ export default function AdminDashboard() {
                 </tr>
               </thead>
               <tbody>
-                {allTrainingHistory.map((row, i) => (
+                {history.map((row, i) => (
                   <tr
-                    key={`${row.clientName}-${row.id}`}
+                    key={`${row.clientName || row.client_name}-${row.id || i}`}
                     className="border-b border-slate-100 dark:border-slate-800"
                   >
                     <td className="py-2.5 pr-4">
                       <span className="flex items-center gap-2">
                         <span
                           className="h-2.5 w-2.5 rounded-full"
-                          style={{ backgroundColor: row.clientColor }}
+                          style={{ backgroundColor: row.clientColor || row.client_color || '#6b7280' }}
                         />
-                        <span className="text-slate-700 dark:text-slate-300">{row.clientName}</span>
+                        <span className="text-slate-700 dark:text-slate-300">{row.clientName || row.client_name}</span>
                       </span>
                     </td>
                     <td className="py-2.5 pr-4 font-mono text-xs text-slate-500">{row.date}</td>
