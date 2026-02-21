@@ -20,10 +20,8 @@ import Sidebar from '../components/Sidebar';
 import MetricCard from '../components/MetricCard';
 import FileUpload from '../components/FileUpload';
 import LoadingSpinner from '../components/LoadingSpinner';
-import { clientData as dummyClientData } from '../data/dummyData';
 import {
   checkBackend,
-  isBackendOnline,
   fetchClientMetrics,
   fetchClientAccuracyCurve,
   fetchClientTrainingHistory,
@@ -42,16 +40,19 @@ export default function ClientDashboard() {
   const { isDark } = useTheme();
   const { user } = useAuth();
 
-  const dummyData = dummyClientData[clientId] || dummyClientData[1];
-
   const [backendLive, setBackendLive] = useState(false);
-  const [data, setData] = useState(dummyData);
+  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState({
+    name: 'Loading...', city: '', color: '#8b5cf6', icon: '🏥',
+    dataSize: 0, localRounds: 0, accuracy: 0, loss: 0,
+    status: 'idle', lastActive: '', sentimentBreakdown: { positive: 0, neutral: 0, negative: 0 },
+  });
   const [file, setFile] = useState(null);
   const [isTraining, setIsTraining] = useState(false);
-  const [trainProgress, setTrainProgress] = useState(0); // 0..TOTAL_EPOCHS
+  const [trainProgress, setTrainProgress] = useState(0);
   const [trainResult, setTrainResult] = useState(null);
-  const [history, setHistory] = useState(dummyData.trainingHistory);
-  const [liveAccuracy, setLiveAccuracy] = useState(dummyData.accuracyCurve);
+  const [history, setHistory] = useState([]);
+  const [liveAccuracy, setLiveAccuracy] = useState([]);
 
   const trainTimerRef = useRef(null);
 
@@ -60,7 +61,7 @@ export default function ClientDashboard() {
     const health = await checkBackend();
     const live = !!health;
     setBackendLive(live);
-    if (!live) return;
+    if (!live) { setLoading(false); return; }
     try {
       const [metrics, curve, hist] = await Promise.all([
         fetchClientMetrics(clientId),
@@ -69,18 +70,17 @@ export default function ClientDashboard() {
       ]);
       if (metrics) {
         setData({
-          ...dummyData,
-          name: metrics.name,
-          city: metrics.city,
-          color: metrics.color,
-          icon: metrics.icon,
-          dataSize: metrics.data_size,
-          localRounds: metrics.local_rounds,
-          accuracy: metrics.accuracy,
-          loss: metrics.loss,
-          status: metrics.status,
-          lastActive: metrics.last_active,
-          sentimentBreakdown: metrics.sentiment_breakdown,
+          name: metrics.name || 'Client',
+          city: metrics.city || '',
+          color: metrics.color || '#8b5cf6',
+          icon: metrics.icon || '🏥',
+          dataSize: metrics.data_size || 0,
+          localRounds: metrics.local_rounds || 0,
+          accuracy: metrics.accuracy || 0,
+          loss: metrics.loss || 0,
+          status: metrics.status || 'idle',
+          lastActive: metrics.last_active || '',
+          sentimentBreakdown: metrics.sentiment_breakdown || { positive: 0, neutral: 0, negative: 0 },
         });
       }
       if (curve?.accuracy?.length) setLiveAccuracy(curve.accuracy);
@@ -91,7 +91,8 @@ export default function ClientDashboard() {
     } catch (e) {
       console.warn('Client data fetch error:', e);
     }
-  }, [clientId, dummyData]);
+    setLoading(false);
+  }, [clientId]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -226,7 +227,7 @@ export default function ClientDashboard() {
       y: {
         grid: { color: gridColor },
         ticks: { color: textColor, callback: (v) => v + '%' },
-        min: 50,
+        min: 0,
         max: 100,
       },
     },
@@ -260,12 +261,37 @@ export default function ClientDashboard() {
     'in-progress': 'text-blue-500 bg-blue-500/10',
   };
 
+  /* ── Backend offline ── */
+  if (!loading && !backendLive) {
+    return (
+      <div className="flex min-h-screen bg-slate-50 dark:bg-slate-950">
+        <Sidebar />
+        <main className="ml-64 flex flex-1 items-center justify-center px-4 py-6">
+          <div className="glass-card max-w-md p-10 text-center">
+            <FiWifiOff className="mx-auto mb-4 text-5xl text-slate-400" />
+            <h2 className="mb-2 font-display text-xl font-bold text-slate-800 dark:text-white">Backend Offline</h2>
+            <p className="mb-6 text-sm text-slate-500 dark:text-slate-400">Start the backend server to see live data.</p>
+            <code className="block rounded-lg bg-slate-100 p-3 text-left text-xs dark:bg-slate-800">
+              cd backend<br />.\.venv\Scripts\Activate.ps1<br />python main.py
+            </code>
+            <button onClick={loadData} className="btn-primary mt-6 w-full text-center">
+              <FiWifi className="mr-2 inline" /> Retry
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen bg-slate-50 dark:bg-slate-950">
       <Sidebar />
 
-      {/* Main – offset by sidebar width so content isn't hidden behind fixed sidebar */}
       <main className="ml-64 flex-1 overflow-x-hidden px-4 py-6 sm:px-6 lg:px-8">
+        {loading ? (
+          <div className="flex min-h-[60vh] items-center justify-center"><LoadingSpinner size={48} /></div>
+        ) : (
+          <>
         {/* Header */}
         <div className="mb-8 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -287,11 +313,8 @@ export default function ClientDashboard() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium ${
-              backendLive ? 'bg-blue-500/10 text-blue-500' : 'bg-slate-500/10 text-slate-400'
-            }`}>
-              {backendLive ? <FiWifi className="text-xs" /> : <FiWifiOff className="text-xs" />}
-              {backendLive ? 'Live API' : 'Demo'}
+            <span className="flex items-center gap-2 rounded-full bg-blue-500/10 px-3 py-1.5 text-xs font-medium text-blue-500">
+              <FiWifi className="text-xs" /> Live API
             </span>
             <span
               className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium ${
@@ -303,52 +326,17 @@ export default function ClientDashboard() {
               }`}
             >
               <span className="h-2 w-2 rounded-full bg-current animate-pulse" />
-              {data.status.charAt(0).toUpperCase() + data.status.slice(1)}
+              {(data.status || 'idle').charAt(0).toUpperCase() + (data.status || 'idle').slice(1)}
             </span>
           </div>
         </div>
 
         {/* Metrics */}
         <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <MetricCard
-            title="Local Accuracy"
-            value={data.accuracy}
-            suffix="%"
-            decimals={1}
-            icon="🎯"
-            trend={2.4}
-            trendLabel="vs last round"
-            color="accent"
-            delay={0}
-          />
-          <MetricCard
-            title="Data Points"
-            value={data.dataSize}
-            decimals={0}
-            icon="📊"
-            color="blue"
-            delay={0.1}
-          />
-          <MetricCard
-            title="Training Rounds"
-            value={data.localRounds}
-            decimals={0}
-            icon="🔄"
-            trend={5}
-            trendLabel="this week"
-            color="pink"
-            delay={0.2}
-          />
-          <MetricCard
-            title="Model Loss"
-            value={data.loss}
-            decimals={3}
-            icon="📉"
-            trend={-8.2}
-            trendLabel="improving"
-            color="green"
-            delay={0.3}
-          />
+          <MetricCard title="Local Accuracy" value={data.accuracy} suffix="%" decimals={1} icon="🎯" color="accent" delay={0} />
+          <MetricCard title="Data Points" value={data.dataSize} decimals={0} icon="📊" color="blue" delay={0.1} />
+          <MetricCard title="Training Rounds" value={data.localRounds} decimals={0} icon="🔄" color="pink" delay={0.2} />
+          <MetricCard title="Model Loss" value={data.loss} decimals={3} icon="📉" color="green" delay={0.3} />
         </div>
 
         {/* Training Section */}
@@ -514,7 +502,13 @@ export default function ClientDashboard() {
             </span>
           </div>
           <div className="chart-container h-64">
-            <Line data={accuracyChartData} options={accuracyChartOptions} />
+            {liveAccuracy.length > 0 ? (
+              <Line data={accuracyChartData} options={accuracyChartOptions} />
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-slate-400">
+                Train a model to see progress
+              </div>
+            )}
           </div>
         </motion.div>
 
@@ -528,6 +522,7 @@ export default function ClientDashboard() {
           <h3 className="mb-4 text-lg font-bold text-slate-800 dark:text-white">
             Training History
           </h3>
+          {history.length > 0 ? (
           <div className="max-h-72 overflow-y-auto">
             <table className="w-full text-left text-sm">
               <thead className="sticky top-0 bg-white/80 backdrop-blur dark:bg-slate-900/80">
@@ -562,7 +557,7 @@ export default function ClientDashboard() {
                         }`}
                       >
                         <FiCheckCircle className="text-[10px]" />
-                        {row.status.charAt(0).toUpperCase() + row.status.slice(1)}
+                        {(row.status || 'unknown').charAt(0).toUpperCase() + (row.status || 'unknown').slice(1)}
                       </span>
                     </td>
                   </tr>
@@ -570,7 +565,14 @@ export default function ClientDashboard() {
               </tbody>
             </table>
           </div>
+          ) : (
+            <div className="py-8 text-center text-sm text-slate-400">
+              No training history yet — upload data and train
+            </div>
+          )}
         </motion.div>
+          </>
+        )}
       </main>
     </div>
   );

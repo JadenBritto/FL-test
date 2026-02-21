@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { GoogleLogin } from '@react-oauth/google';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FiArrowLeft, FiShield, FiUsers } from 'react-icons/fi';
 import { useAuth } from '../context/AuthContext';
-import { CLIENT_ORGS } from '../data/dummyData';
+import { fetchConfig } from '../services/api';
 import ParticleBackground from '../components/ParticleBackground';
 import DarkModeToggle from '../components/DarkModeToggle';
 
@@ -13,9 +13,16 @@ export default function Login() {
   const isAdmin = role === 'admin';
   const navigate = useNavigate();
   const { loginWithGoogle, loginDemo, isGoogleConfigured } = useAuth();
-  const [step, setStep] = useState('auth'); // 'auth' | 'select-org'
+  const [step, setStep] = useState('auth');
   const [selectedOrg, setSelectedOrg] = useState(null);
   const [error, setError] = useState('');
+  const [orgs, setOrgs] = useState([]);
+
+  useEffect(() => {
+    fetchConfig().then((cfg) => {
+      if (cfg?.client_orgs?.length) setOrgs(cfg.client_orgs);
+    }).catch(() => {});
+  }, []);
 
   const handleGoogleSuccess = (credentialResponse) => {
     if (isAdmin) {
@@ -181,7 +188,7 @@ export default function Login() {
               </div>
 
               <div className="space-y-3">
-                {CLIENT_ORGS.map((org) => (
+                {orgs.length > 0 ? orgs.map((org) => (
                   <motion.button
                     key={org.id}
                     whileHover={{ scale: 1.02 }}
@@ -203,7 +210,9 @@ export default function Login() {
                     </div>
                     <FiArrowLeft className="rotate-180 text-slate-400" />
                   </motion.button>
-                ))}
+                )) : (
+                  <p className="py-4 text-center text-sm text-slate-400">Loading organizations...</p>
+                )}
               </div>
 
               <button

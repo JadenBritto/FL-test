@@ -31,6 +31,7 @@ from data.dataset import FederatedDataset
 from fl.aggregation import aggregate, compute_staleness_weights
 from fl.detection import detect_malicious
 from fl.privacy import PrivacyAccountant, apply_dp_to_gradient
+import database as db
 
 
 # ═══════════════════════════════════════════════════
@@ -64,6 +65,9 @@ class FederatedServer:
     """Asynchronous federated learning coordinator."""
 
     def __init__(self):
+        # ── Initialise SQLite ──
+        db.init_db()
+
         # Dataset
         self.dataset = FederatedDataset(
             n_samples=3000, num_clients=config.NUM_CLIENTS, seed=42
@@ -109,6 +113,9 @@ class FederatedServer:
         # Lock for async safety
         self._lock = asyncio.Lock()
 
+        # ── Restore persisted state from SQLite ──
+        self._restore_from_db()
+
         # Initialize activity
         self._add_activity("system", "System", "Federated learning server initialized", "🚀")
 
@@ -125,16 +132,87 @@ class FederatedServer:
             return f"{int(seconds / 3600)}h ago"
 
     def _add_activity(self, atype: str, client: str, message: str, icon: str):
-        self.activity_feed.insert(0, {
+        entry = {
             "id": len(self.activity_feed) + 1,
             "type": atype,
             "client": client,
             "message": message,
             "time": self._now(),
             "icon": icon,
-        })
+        }
+        self.activity_feed.insert(0, entry)
         # Keep last 100
         self.activity_feed = self.activity_feed[:100]
+        # Persist
+        db.save_activity(entry)
+
+    # ─── DB Restore ────────────────────────────────
+    def _restore_from_db(self) -> None:
+        """Load persisted state from SQLite on startup."""
+        # Round / version
+        saved_round = db.load_server_kv("current_round", 0)
+        if saved_round:
+            self.current_round = saved_round
+            self.model_version = f"v{self.current_round}.0"
+
+        # Accuracy / loss curve
+        curve = db.load_accuracy_curve()
+        if curve["accuracy"]:
+            self.global_accuracy_history = curve["accuracy"]
+            self.global_loss_history = curve["loss"]
+
+        # Training records
+        recs = db.load_training_records(limit=500)
+        if recs:
+            self.training_records = recs
+
+        # Aggregation history
+        agg = db.load_aggregation_history()
+        if agg:
+            self.aggregation_history = agg
+
+        # Activity feed
+        acts = db.load_activity_feed(100)
+        if acts:
+            self.activity_feed = acts
+
+        # Detection history
+        det = db.load_latest_detection()
+        if det:
+            self.detection_history = det
+
+        # Client states
+        states = db.load_client_states()
+        for cid, st in states.items():
+            if cid in self.clients:
+                cs = self.clients[cid]
+                cs.accuracy = st["accuracy"]
+                cs.loss = st["loss"]
+                cs.local_rounds_completed = st["local_rounds_completed"]
+                cs.last_active = st["last_active"]
+                cs.status = st["status"] if st["status"] != "training" else "idle"
+                cs.dp_epsilon = st["dp_epsilon"]
+                cs.accuracy_history = st["accuracy_history"]
+                cs.loss_history = st["loss_history"]
+
+        if self.current_round > 0:
+            print(f"   ✓ Restored {self.current_round} rounds, "
+                  f"{len(self.training_records)} training records, "
+                  f"{len(self.aggregation_history)} aggregations from SQLite")
+
+    def _persist_client_state(self, client_id: int) -> None:
+        """Save a single client's state to DB."""
+        cs = self.clients[client_id]
+        db.save_client_state(client_id, {
+            "accuracy": cs.accuracy,
+            "loss": cs.loss,
+            "local_rounds_completed": cs.local_rounds_completed,
+            "last_active": cs.last_active,
+            "status": cs.status,
+            "dp_epsilon": cs.dp_epsilon,
+            "accuracy_history": cs.accuracy_history,
+            "loss_history": cs.loss_history,
+        })
 
     # ─── Model Evaluation ──────────────────────────
     def evaluate_global(self) -> Tuple[float, float]:
@@ -156,6 +234,12 @@ class FederatedServer:
             loss = nn.functional.cross_entropy(logits, y_t).item()
             preds = logits.argmax(dim=1)
             acc = (preds == y_t).float().mean().item()
+        # Guard against NaN / Inf from numerical instability
+        import math
+        if math.isnan(loss) or math.isinf(loss):
+            loss = 999.0
+        if math.isnan(acc) or math.isinf(acc):
+            acc = 0.0
         return round(acc * 100, 2), round(loss, 4)
 
     # ─── Local Training ────────────────────────────
@@ -298,6 +382,10 @@ class FederatedServer:
             }
             self.training_records.insert(0, record)
 
+            # Persist training record + client state
+            db.save_training_record(record)
+            self._persist_client_state(client_id)
+
             self._add_activity(
                 "training", org_name,
                 f"Completed training: {final_acc}% acc, {final_loss:.4f} loss",
@@ -420,6 +508,12 @@ class FederatedServer:
                 "privacy_budget_spent": self.privacy_accountant.total_epsilon,
             }
             self.aggregation_history.append(agg_record)
+
+            # Persist aggregation + curve + detection + round state
+            db.save_aggregation(agg_record)
+            db.save_accuracy_point(self.current_round, g_acc, g_loss)
+            db.save_detection_snapshot(self._now(), detection_report)
+            db.save_server_kv("current_round", self.current_round)
 
             self._add_activity(
                 "aggregate", "System",

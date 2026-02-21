@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useScroll, useTransform } from 'framer-motion';
 import {
@@ -15,13 +15,14 @@ import ParticleBackground from '../components/ParticleBackground';
 import Globe3D from '../components/Globe3D';
 import AnimatedCounter from '../components/AnimatedCounter';
 import DarkModeToggle from '../components/DarkModeToggle';
+import { fetchPublicStats } from '../services/api';
 
 /* ────── Data ────── */
-const stats = [
-  { label: 'Global Accuracy', value: 94.2, suffix: '%', decimals: 1 },
-  { label: 'Active Clients', value: 5, suffix: '', decimals: 0 },
-  { label: 'Training Rounds', value: 50, suffix: '+', decimals: 0 },
-  { label: 'Data Points', value: 68820, suffix: '', decimals: 0 },
+const DEFAULT_STATS = [
+  { label: 'Global Accuracy', value: 0, suffix: '%', decimals: 1 },
+  { label: 'Active Clients', value: 0, suffix: '', decimals: 0 },
+  { label: 'Training Rounds', value: 0, suffix: '+', decimals: 0 },
+  { label: 'Data Points', value: 0, suffix: '', decimals: 0 },
 ];
 
 const steps = [
@@ -60,6 +61,20 @@ export default function Landing() {
   const { scrollYProgress } = useScroll({ target: heroRef, offset: ['start start', 'end start'] });
   const heroY = useTransform(scrollYProgress, [0, 1], [0, 200]);
   const heroOpacity = useTransform(scrollYProgress, [0, 0.7], [1, 0]);
+
+  const [stats, setStats] = useState(DEFAULT_STATS);
+  useEffect(() => {
+    fetchPublicStats().then((s) => {
+      if (s) {
+        setStats([
+          { label: 'Global Accuracy', value: s.global_accuracy || 0, suffix: '%', decimals: 1 },
+          { label: 'Active Clients', value: s.active_clients || 0, suffix: '', decimals: 0 },
+          { label: 'Training Rounds', value: s.total_rounds || 0, suffix: '+', decimals: 0 },
+          { label: 'Data Points', value: s.total_data_points || 0, suffix: '', decimals: 0 },
+        ]);
+      }
+    }).catch(() => {});
+  }, []);
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-slate-50 dark:bg-slate-950">

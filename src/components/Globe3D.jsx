@@ -1,8 +1,9 @@
-import { useRef, useEffect } from 'react';
-import { CLIENT_ORGS } from '../data/dummyData';
+import { useRef, useEffect, useState } from 'react';
+import { fetchConfig } from '../services/api';
 
 /**
  * Canvas-based 3D rotating globe showing federated client locations.
+ * Fetches client orgs from the backend API dynamically.
  */
 function fibonacciSphere(n) {
   const pts = [];
@@ -26,16 +27,25 @@ function latLngToXYZ(lat, lng) {
   };
 }
 
-export default function Globe3D({ className = '' }) {
+export default function Globe3D({ className = '', clients: propClients }) {
   const canvasRef = useRef(null);
   const rotRef = useRef(0);
+  const [orgs, setOrgs] = useState(propClients || []);
+
+  // Fetch org list from API if not passed as prop
+  useEffect(() => {
+    if (propClients?.length) { setOrgs(propClients); return; }
+    fetchConfig().then((cfg) => {
+      if (cfg?.client_orgs?.length) setOrgs(cfg.client_orgs);
+    }).catch(() => {});
+  }, [propClients]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const gridPts = fibonacciSphere(420);
-    const clientPts = CLIENT_ORGS.map((c) => ({
+    const clientPts = orgs.filter(c => c.lat && c.lng).map((c) => ({
       ...latLngToXYZ(c.lat, c.lng),
       color: c.color,
       name: c.city,
@@ -193,7 +203,7 @@ export default function Globe3D({ className = '' }) {
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', resize);
     };
-  }, []);
+  }, [orgs]);
 
   return (
     <canvas

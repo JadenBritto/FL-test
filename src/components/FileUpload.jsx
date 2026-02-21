@@ -14,7 +14,6 @@ export default function FileUpload({ onFileSelected, className = '' }) {
         name: f.name,
         size: (f.size / 1024).toFixed(1) + ' KB',
         type: f.type || 'text/csv',
-        rows: Math.floor(Math.random() * 5000 + 500), // simulated
       });
       onFileSelected?.(f);
     },
@@ -102,7 +101,7 @@ export default function FileUpload({ onFileSelected, className = '' }) {
                 {file.name}
               </p>
               <p className="mt-0.5 text-xs text-slate-400">
-                {file.size} &middot; ~{file.rows} rows &middot; {file.type}
+                {file.size} &middot; {file.type}
               </p>
             </div>
             <div className="flex items-center gap-2">

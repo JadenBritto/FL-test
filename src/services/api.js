@@ -180,6 +180,10 @@ export async function fetchConfig() {
   return apiFetch('/api/config');
 }
 
+export async function fetchPublicStats() {
+  return apiFetch('/api/stats');
+}
+
 // ── WebSocket ─────────────────────────────────────
 export function connectWebSocket(onMessage) {
   const wsUrl = BASE_URL.replace(/^http/, 'ws') + '/ws/updates';
@@ -247,5 +251,6 @@ export default {
   fetchTrainStatus,
   uploadDataset,
   fetchConfig,
+  fetchPublicStats,
   connectWebSocket,
 };

@@ -231,4 +231,17 @@ def detect_malicious(
     risk_order = {"High Risk": 0, "Warning": 1, "Unknown": 2, "Safe": 3}
     report.sort(key=lambda x: risk_order.get(x["risk_level"], 99))
 
+    # Ensure all values are JSON-safe Python natives (no numpy types)
+    def _native(v):
+        if isinstance(v, (np.bool_, np.integer)):
+            return int(v)
+        if isinstance(v, np.floating):
+            f = float(v)
+            if math.isnan(f) or math.isinf(f):
+                return None
+            return f
+        return v
+
+    report = [{k: _native(v) for k, v in d.items()} for d in report]
+
     return report
